@@ -10,18 +10,12 @@ import {
   SafeAreaView,
 } from 'react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
-import { getTrainings, deleteTraining } from './storage';
+import { getTrainings, deleteTraining, type Training, type ExerciseItem } from './storage';
 import { MaterialIcons, Ionicons, Feather } from '@expo/vector-icons';
 
 const { width } = Dimensions.get('window');
 
-type Training = {
-  id: string;
-  name: string;
-  sequence: {
-    type: 'exercise' | 'rest';
-  }[];
-};
+// Supprimez les types redéfinis et utilisez ceux de storage.ts
 
 export default function Trainings() {
   const [trainings, setTrainings] = useState<Training[]>([]);
@@ -40,12 +34,39 @@ export default function Trainings() {
 
   const countItems = (sequence: Training['sequence']) => {
     let exercises = 0;
-    let rests = 0;
+    let totalSets = 0;
+    let totalReps = 0;
+    
     sequence.forEach(item => {
-      if (item.type === 'exercise') exercises++;
-      else if (item.type === 'rest') rests++;
+      if (item.type === 'exercise') {
+        exercises++;
+        totalSets += item.sets.length;
+        totalReps += item.sets.reduce((sum, set) => sum + set.reps, 0);
+      }
     });
-    return { exercises, rests };
+    return { exercises, totalSets, totalReps };
+  };
+
+  const formatTime = (seconds: number) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = Math.floor(seconds % 60);
+    if (mins > 0) {
+      return `${mins}m ${secs}s`;
+    }
+    return `${secs}s`;
+  };
+
+  const formatSetsSummary = (sets: ExerciseItem['sets']) => {
+    if (sets.length === 0) return 'Aucune série';
+    
+    const reps = sets.map(set => set.reps);
+    const uniqueReps = [...new Set(reps)];
+    
+    if (uniqueReps.length === 1) {
+      return `${sets.length} séries × ${reps[0]} reps`;
+    } else {
+      return `${sets.length} séries (${sets.map((s, i) => `S${i+1}: ${s.reps}${s.weight ? `kg` : ''}`).join(', ')})`;
+    }
   };
 
   const handleDeleteTraining = (id: string) => {
@@ -67,7 +88,8 @@ export default function Trainings() {
   };
 
   const renderItem = ({ item }: { item: Training }) => {
-    const { exercises, rests } = countItems(item.sequence);
+    const { exercises, totalSets, totalReps } = countItems(item.sequence);
+    
     return (
       <View style={styles.card}>
         <View style={styles.cardContent}>
@@ -83,13 +105,54 @@ export default function Trainings() {
           <View style={styles.cardStats}>
             <View style={styles.statItem}>
               <Feather name="activity" size={16} color="#34b233" />
-              <Text style={styles.statText}>{exercises} exercice{exercises !== 1 ? 's' : ''}</Text>
+              <Text style={styles.statText}>
+                {exercises} exercice{exercises !== 1 ? 's' : ''}
+              </Text>
+            </View>
+            <View style={styles.statItem}>
+              <Feather name="repeat" size={16} color="#4A6FA5" />
+              <Text style={styles.statText}>
+                {totalSets} séries
+              </Text>
             </View>
             <View style={styles.statItem}>
               <Ionicons name="time-outline" size={16} color="#e14a4a" />
-              <Text style={styles.statText}>{rests} repos</Text>
+              <Text style={styles.statText}>
+                {formatTime(item.totalTime || 0)}
+              </Text>
+            </View>
+            <View style={[styles.statItem, styles.statKcal]}>
+              <Ionicons name="flame-outline" size={16} color="#f97316" />
+              <Text style={styles.statText}>
+                {item.totalCalories || 0} kcal
+              </Text>
             </View>
           </View>
+
+          {/* Exemple de premier exercice pour montrer la configuration des séries */}
+          {item.sequence.length > 0 && (
+            <View style={styles.exercisePreview}>
+              {item.sequence.slice(0, 2).map((seqItem, index) => {
+                if (seqItem.type === 'exercise') {
+                  const exercise = seqItem as ExerciseItem;
+                  return (
+                    <View key={index} style={styles.previewItem}>
+                      <Text style={styles.previewExerciseName} numberOfLines={1}>
+                        {exercise.name}
+                      </Text>
+                      <Text style={styles.previewSets}>
+                        {formatSetsSummary(exercise.sets)}
+                      </Text>
+                    </View>
+                  );
+                }
+                return null;
+              })}
+              {item.sequence.length > 2 && (
+                <Text style={styles.moreItems}>+ {item.sequence.length - 2} autres éléments</Text>
+              )}
+            </View>
+          )}
 
           <View style={styles.cardActions}>
             <TouchableOpacity
@@ -183,6 +246,9 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#F8FAFC',
   },
+  statKcal: {
+    backgroundColor: '#FFF7ED',
+  },
   container: {
     flex: 1,
     backgroundColor: '#F8FAFC',
@@ -258,8 +324,9 @@ const styles = StyleSheet.create({
   },
   cardStats: {
     flexDirection: 'row',
-    marginBottom: 20,
-    gap: 16,
+    marginBottom: 16,
+    gap: 12,
+    flexWrap: 'wrap',
   },
   statItem: {
     flexDirection: 'row',
@@ -274,6 +341,33 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#4B5563',
     fontWeight: '500',
+  },
+  exercisePreview: {
+    backgroundColor: '#F9FAFB',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+  },
+  previewItem: {
+    marginBottom: 8,
+  },
+  previewExerciseName: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#1F2937',
+    marginBottom: 2,
+  },
+  previewSets: {
+    fontSize: 13,
+    color: '#6B7280',
+  },
+  moreItems: {
+    fontSize: 12,
+    color: '#9CA3AF',
+    fontStyle: 'italic',
+    marginTop: 4,
   },
   cardActions: {
     flexDirection: 'row',

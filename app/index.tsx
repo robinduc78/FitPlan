@@ -55,9 +55,9 @@ export default function HomeScreen() {
           <Ionicons name="play-circle-outline" size={24} color="#fff" />
           <Text style={styles.actionText}>Démarrer un training</Text>
         </TouchableOpacity>
-
+        
         <TouchableOpacity
-          style={[styles.actionButton, styles.secondaryButton]}
+          style={[styles.actionButton, styles.thirdButton]}
           onPress={() => router.push('/stats')}
         >
           <Ionicons name="stats-chart-outline" size={24} color="#fff" />
@@ -160,6 +160,9 @@ const styles = StyleSheet.create({
   },
   secondaryButton: {
     backgroundColor: '#2563eb',
+  },
+  thirdButton: {
+    backgroundColor: '#8b25ebff',
   },
   actionText: {
     color: '#fff',

@@ -12,47 +12,45 @@ import {
   ScrollView,
   SafeAreaView,
   Dimensions,
+  FlatList,
 } from 'react-native';
 import DraggableFlatList, { RenderItemParams } from 'react-native-draggable-flatlist';
 import { router, useLocalSearchParams } from 'expo-router';
-import { saveTraining, getTrainings } from './storage';
+import { saveTraining, getTrainings, type Training, type ExerciseItem, type ExerciseSet, type RestItem, type SequenceItem } from './storage';
 import { Ionicons, Feather, MaterialIcons, FontAwesome5 } from '@expo/vector-icons';
+import {
+  categories,
+  predefinedExercises,
+  getExercisesByCategory,
+  getCategoryById,
+  type PredefinedExercise,
+  type ExerciseCategory,
+} from './predefinedExercises';
 
 const { width, height } = Dimensions.get('window');
-
-type ExerciseItem = {
-  id: string;
-  type: 'exercise';
-  name: string;
-  sets: number;
-  reps: number;
-  repInterval: number;
-  rest: number;
-};
-
-type RestItem = {
-  id: string;
-  type: 'rest';
-  duration: number;
-};
-
-type SequenceItem = ExerciseItem | RestItem;
 
 export default function TrainingBuilder() {
   const params = useLocalSearchParams();
   const [trainingId, setTrainingId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [sequence, setSequence] = useState<SequenceItem[]>([]);
-  const [modalVisible, setModalVisible] = useState(false);
-  const [currentType, setCurrentType] = useState<'exercise' | 'rest'>('exercise');
+  // États pour les modals
+  const [modalSelectCategoryVisible, setModalSelectCategoryVisible] = useState(false);
+  const [modalSelectExerciseVisible, setModalSelectExerciseVisible] = useState(false);
+  const [modalExerciseDetailsVisible, setModalExerciseDetailsVisible] = useState(false);
+  const [modalRestVisible, setModalRestVisible] = useState(false);
+  
+  // États pour la sélection
+  const [selectedCategory, setSelectedCategory] = useState<ExerciseCategory | null>(null);
+  const [selectedExercise, setSelectedExercise] = useState<PredefinedExercise | null>(null);
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  
+  // États pour le FAB
   const [fabMenuVisible, setFabMenuVisible] = useState(false);
   const [hasChanges, setHasChanges] = useState(false);
 
-  // Form state for exercise
-  const [exName, setExName] = useState('');
-  const [exSets, setExSets] = useState('3');
-  const [exReps, setExReps] = useState('10');
+  // Form state for exercise details
+  const [exSets, setExSets] = useState<ExerciseSet[]>([{ reps: 10, weight: undefined }]);
   const [exRepInterval, setExRepInterval] = useState('1.0');
   const [exRest, setExRest] = useState('60.0');
   
@@ -66,7 +64,30 @@ export default function TrainingBuilder() {
         const parsed = JSON.parse(params.existingTraining as string);
         if (parsed && typeof parsed === 'object') {
           setName(parsed.name || '');
-          setSequence(parsed.sequence || []);
+          
+          // Migration des anciens exercices vers le nouveau format
+          const migratedSequence = parsed.sequence ? parsed.sequence.map((item: any) => {
+            if (item.type === 'exercise' && Array.isArray(item.sets)) {
+              return item;
+            }
+            if (item.type === 'exercise' && !Array.isArray(item.sets)) {
+              // Convertir l'ancien format vers le nouveau
+              const sets: ExerciseSet[] = [];
+              for (let i = 0; i < (item.sets || 1); i++) {
+                sets.push({
+                  reps: item.reps || 10,
+                  weight: undefined
+                });
+              }
+              return {
+                ...item,
+                sets
+              };
+            }
+            return item;
+          }) : [];
+          
+          setSequence(migratedSequence);
           setTrainingId(parsed.id || null);
         }
       } catch (e) {
@@ -75,82 +96,163 @@ export default function TrainingBuilder() {
     }
   }, [params?.existingTraining]);
 
-  function openModal(type: 'exercise' | 'rest', itemToEdit?: SequenceItem) {
-    setCurrentType(type);
-    setEditingItemId(itemToEdit?.id || null);
-    setHasChanges(false);
-
-    if (itemToEdit) {
-      if (itemToEdit.type === 'exercise') {
-        setExName(itemToEdit.name ?? '');
-        setExSets(itemToEdit.sets?.toString() ?? '3');
-        setExReps(itemToEdit.reps?.toString() ?? '10');
-        setExRepInterval(itemToEdit.repInterval?.toString() ?? '1.0');
-        setExRest(itemToEdit.rest?.toString() ?? '60.0');
-      } else {
-        setRestDuration(itemToEdit.duration?.toString() ?? '60.0');
-      }
-    } else {
-      if (type === 'exercise') {
-        setExName('');
-        setExSets('3');
-        setExReps('10');
-        setExRepInterval('1.0');
-        setExRest('60.0');
-      } else {
-        setRestDuration('60.0');
-      }
-    }
-
-    setTimeout(() => setModalVisible(true), 10);
+  // Fonctions pour ouvrir les différents modals
+  function openExerciseModal() {
+    setModalSelectCategoryVisible(true);
     setFabMenuVisible(false);
   }
 
-  const handleInputChange = (setter: React.Dispatch<React.SetStateAction<string>>, value: string) => {
-    setter(value);
-    setHasChanges(true);
-  };
-
-  function addOrUpdateItem() {
-    if (currentType === 'exercise') {
-      const newItem: ExerciseItem = {
-        id: editingItemId || Date.now().toString() + Math.random().toString(36).substr(2, 9),
-        type: 'exercise',
-        name: exName || 'Exercice',
-        sets: parseInt(exSets) || 3,
-        reps: parseInt(exReps) || 10,
-        repInterval: parseFloat(exRepInterval) || 1.0,
-        rest: parseFloat(exRest) || 60.0,
-      };
-      
-      if (editingItemId) {
-        const updatedSequence = sequence.map(item => 
-          item.id === editingItemId ? newItem : item
-        );
-        setSequence(updatedSequence);
-      } else {
-        setSequence([...sequence, newItem]);
-      }
+  function openRestModal(itemToEdit?: RestItem) {
+    setEditingItemId(itemToEdit?.id || null);
+    setCurrentType('rest');
+    
+    if (itemToEdit) {
+      setRestDuration(itemToEdit.duration?.toString() ?? '60.0');
     } else {
-      const newItem: RestItem = {
-        id: editingItemId || Date.now().toString() + Math.random().toString(36).substr(2, 9),
-        type: 'rest',
-        duration: parseFloat(restDuration) || 60.0,
-      };
-      
-      if (editingItemId) {
-        const updatedSequence = sequence.map(item => 
-          item.id === editingItemId ? newItem : item
-        );
-        setSequence(updatedSequence);
-      } else {
-        setSequence([...sequence, newItem]);
+      setRestDuration('60.0');
+    }
+    
+    setModalRestVisible(true);
+    setFabMenuVisible(false);
+  }
+
+  function openEditExerciseModal(item: ExerciseItem) {
+    setEditingItemId(item.id);
+    setCurrentType('exercise');
+    
+    // Trouver l'exercice correspondant dans les prédéfinis
+    const predefinedEx = predefinedExercises.find(ex => ex.name === item.name);
+    if (predefinedEx) {
+      setSelectedExercise(predefinedEx);
+      const category = getCategoryById(predefinedEx.categoryId);
+      if (category) {
+        setSelectedCategory(category);
       }
     }
     
-    setModalVisible(false);
+    // Remplir les détails
+    setExSets(item.sets || [{ reps: 10, weight: undefined }]);
+    setExRepInterval(item.repInterval?.toString() ?? '1.0');
+    setExRest(item.rest?.toString() ?? '60.0');
+    
+    setModalExerciseDetailsVisible(true);
+  }
+
+  const [currentType, setCurrentType] = useState<'exercise' | 'rest'>('exercise');
+
+  function handleInputChange(setter: React.Dispatch<React.SetStateAction<string>>, value: string) {
+    setter(value);
+    setHasChanges(true);
+  }
+
+  function calculateExerciseCalories(ex: {
+    sets: ExerciseSet[];
+    repInterval: number;
+    rest: number;
+  }) {
+    const MET_BASE = 6.5;
+    const BODY_WEIGHT = 75;
+    const LOAD_KG = 40;
+    const LOAD_FACTOR = 1 + (LOAD_KG / BODY_WEIGHT) * 0.3;
+
+    const totalReps = ex.sets.reduce((sum, set) => sum + set.reps, 0);
+    const totalSeconds = totalReps * ex.repInterval + (ex.sets.length - 1) * ex.rest;
+
+    const durationHours = totalSeconds / 3600;
+
+    const calories = MET_BASE * LOAD_FACTOR * BODY_WEIGHT * durationHours;
+
+    return Math.round(calories);
+  }
+
+  function calculateTotalCalories() {
+    return sequence.reduce((total, item) => {
+      if (item.type === 'exercise') {
+        return total + item.calories;
+      }
+      return total;
+    }, 0);
+  }
+
+  function calculateTotalTime() {
+    let total = 0;
+    sequence.forEach(item => {
+      if (item.type === 'exercise') {
+        const totalReps = item.sets.reduce((sum, set) => sum + set.reps, 0);
+        const exerciseTime = totalReps * item.repInterval + (item.sets.length - 1) * item.rest;
+        total += exerciseTime;
+      } else {
+        total += item.duration;
+      }
+    });
+    
+    return Math.round(total);
+  }
+
+  function addOrUpdateExercise() {
+    if (!selectedExercise) return;
+
+    const calories = calculateExerciseCalories({
+      sets: exSets,
+      repInterval: parseFloat(exRepInterval) || 1.0,
+      rest: parseFloat(exRest) || 60.0,
+    });
+
+    const newItem: ExerciseItem = {
+      id: editingItemId || Date.now().toString() + Math.random().toString(36),
+      type: 'exercise',
+      name: selectedExercise.name,
+      sets: exSets,
+      repInterval: parseFloat(exRepInterval) || 1.0,
+      rest: parseFloat(exRest) || 60.0,
+      calories,
+      categoryId: selectedExercise.categoryId,
+    };
+
+    if (editingItemId) {
+      const updatedSequence = sequence.map(item => 
+        item.id === editingItemId ? newItem : item
+      );
+      setSequence(updatedSequence);
+    } else {
+      setSequence([...sequence, newItem]);
+    }
+    
+    resetExerciseModal();
+  }
+
+  function addOrUpdateRest() {
+    const newItem: RestItem = {
+      id: editingItemId || Date.now().toString() + Math.random().toString(36).substr(2, 9),
+      type: 'rest',
+      duration: parseFloat(restDuration) || 60.0,
+    };
+    
+    if (editingItemId) {
+      const updatedSequence = sequence.map(item => 
+        item.id === editingItemId ? newItem : item
+      );
+      setSequence(updatedSequence);
+    } else {
+      setSequence([...sequence, newItem]);
+    }
+    
+    setModalRestVisible(false);
     setEditingItemId(null);
     setHasChanges(false);
+  }
+
+  function resetExerciseModal() {
+    setSelectedCategory(null);
+    setSelectedExercise(null);
+    setExSets([{ reps: 10, weight: undefined }]);
+    setExRepInterval('1.0');
+    setExRest('60.0');
+    setEditingItemId(null);
+    setHasChanges(false);
+    setModalSelectCategoryVisible(false);
+    setModalSelectExerciseVisible(false);
+    setModalExerciseDetailsVisible(false);
   }
 
   function removeItem(id: string) {
@@ -184,15 +286,24 @@ export default function TrainingBuilder() {
 
     const trainings = await getTrainings();
     const nameExists = trainings.some(
-      (t: any) => t.name.toLowerCase() === name.trim().toLowerCase() && t.id !== trainingId
+      (t: Training) => t.name.toLowerCase() === name.trim().toLowerCase() && t.id !== trainingId
     );
     if (nameExists) {
       Alert.alert('Erreur', 'Un training avec ce nom existe déjà.');
       return;
     }
     
+    const totalTime = calculateTotalTime();
+    const totalCalories = calculateTotalCalories();
+    
     const idToSave = trainingId ? trainingId : Date.now().toString();
-    await saveTraining({ id: idToSave, name: name.trim(), sequence });
+    await saveTraining({ 
+      id: idToSave, 
+      name: name.trim(), 
+      sequence,
+      totalTime,
+      totalCalories
+    });
     router.replace('/training');
   }
 
@@ -203,18 +314,13 @@ export default function TrainingBuilder() {
     return seconds.toFixed(1);
   };
 
-  const calculateTotalTime = () => {
-    let total = 0;
-    sequence.forEach(item => {
-      if (item.type === 'exercise') {
-        total += (item.sets * item.reps * item.repInterval) + (item.sets * item.rest);
-      } else {
-        total += item.duration;
-      }
-    });
-    const minutes = Math.floor(total / 60);
-    const seconds = Math.round(total % 60);
-    return minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`;
+  const formatTotalTime = (seconds: number) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = Math.floor(seconds % 60);
+    if (mins > 0) {
+      return `${mins}m ${secs}s`;
+    }
+    return `${secs}s`;
   };
 
   const handleCancelModal = () => {
@@ -228,21 +334,57 @@ export default function TrainingBuilder() {
             text: 'Annuler',
             style: 'destructive',
             onPress: () => {
-              setModalVisible(false);
-              setEditingItemId(null);
-              setHasChanges(false);
+              resetExerciseModal();
+              setModalRestVisible(false);
             },
           },
         ]
       );
     } else {
-      setModalVisible(false);
-      setEditingItemId(null);
+      resetExerciseModal();
+      setModalRestVisible(false);
+    }
+  };
+
+  const updateSetReps = (index: number, value: string) => {
+    const newSets = [...exSets];
+    newSets[index] = {
+      ...newSets[index],
+      reps: parseInt(value) || 0
+    };
+    setExSets(newSets);
+    setHasChanges(true);
+  };
+
+  const updateSetWeight = (index: number, value: string) => {
+    const newSets = [...exSets];
+    newSets[index] = {
+      ...newSets[index],
+      weight: value === '' ? undefined : parseFloat(value)
+    };
+    setExSets(newSets);
+    setHasChanges(true);
+  };
+
+  const addSet = () => {
+    const lastSet = exSets[exSets.length - 1];
+    setExSets([...exSets, { reps: lastSet?.reps || 10, weight: undefined }]);
+    setHasChanges(true);
+  };
+
+  const removeSet = (index: number) => {
+    if (exSets.length > 1) {
+      const newSets = exSets.filter((_, i) => i !== index);
+      setExSets(newSets);
+      setHasChanges(true);
     }
   };
 
   const renderItem = ({ item, drag, isActive }: RenderItemParams<SequenceItem>) => {
     if (item.type === 'exercise') {
+      const exercise = item as ExerciseItem;
+      const category = exercise.categoryId ? getCategoryById(exercise.categoryId) : null;
+      
       return (
         <TouchableOpacity
           style={[
@@ -263,27 +405,61 @@ export default function TrainingBuilder() {
             </View>
             
             <View style={styles.itemIconContainer}>
-              <View style={styles.exerciseIcon}>
-                <FontAwesome5 name="dumbbell" size={16} color="#4A6FA5" />
+              <View style={[
+                styles.exerciseIcon,
+                { backgroundColor: category ? `${category.color}15` : 'rgba(74, 111, 165, 0.1)' }
+              ]}>
+                {category ? (
+                  <FontAwesome5 name={category.icon} size={16} color={category.color} />
+                ) : (
+                  <FontAwesome5 name="dumbbell" size={16} color="#4A6FA5" />
+                )}
               </View>
             </View>
             
             <View style={styles.itemContent}>
-              <Text style={styles.itemTitle} numberOfLines={1}>
-                {item.name}
-              </Text>
+              <View style={styles.itemHeader}>
+                <Text style={styles.itemTitle} numberOfLines={1}>
+                  {exercise.name}
+                </Text>
+                {category && (
+                  <View style={[styles.categoryBadge, { backgroundColor: `${category.color}15` }]}>
+                    <Text style={[styles.categoryText, { color: category.color }]}>
+                      {category.name}
+                    </Text>
+                  </View>
+                )}
+              </View>
+              
+              <View style={styles.setsInfoContainer}>
+                <Text style={styles.setsHeader}>
+                  {exercise.sets.length} série{exercise.sets.length > 1 ? 's' : ''}
+                </Text>
+                <View style={styles.setsGrid}>
+                  {exercise.sets.map((set, index) => (
+                    <View key={index} style={styles.setBadge}>
+                      <Text style={styles.setNumber}>S{index + 1}</Text>
+                      <Text style={styles.setDetails}>
+                        {set.reps} rep{set.reps > 1 ? 's' : ''}
+                        {set.weight ? ` • ${set.weight}kg` : ''}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+              
               <View style={styles.statsContainer}>
                 <View style={styles.statBadge}>
-                  <Feather name="repeat" size={12} color="#4A6FA5" />
-                  <Text style={styles.statText}>{item.sets}×{item.reps}</Text>
-                </View>
-                <View style={styles.statBadge}>
                   <Feather name="clock" size={12} color="#4A6FA5" />
-                  <Text style={styles.statText}>{formatTime(item.repInterval)}s/rép</Text>
+                  <Text style={styles.statText}>{formatTime(exercise.repInterval)}s/rép</Text>
                 </View>
                 <View style={styles.statBadge}>
                   <MaterialIcons name="restore" size={12} color="#4A6FA5" />
-                  <Text style={styles.statText}>{formatTime(item.rest)}s repos</Text>
+                  <Text style={styles.statText}>{formatTime(exercise.rest)}s repos</Text>
+                </View>
+                <View style={styles.statBadge}>
+                  <Ionicons name="flame-outline" size={12} color="#FF5900" />
+                  <Text style={styles.statText}>{exercise.calories} kcal</Text>
                 </View>
               </View>
             </View>
@@ -291,7 +467,7 @@ export default function TrainingBuilder() {
           
           <View style={styles.itemActions}>
             <TouchableOpacity 
-              onPress={() => openModal('exercise', item)} 
+              onPress={() => openEditExerciseModal(item as ExerciseItem)} 
               style={styles.actionButton}
             >
               <Feather name="edit-2" size={18} color="#64748B" />
@@ -339,7 +515,7 @@ export default function TrainingBuilder() {
                 <View style={[styles.statBadge, styles.restBadge]}>
                   <Feather name="clock" size={12} color="#DC2626" />
                   <Text style={[styles.statText, styles.restStatText]}>
-                    {formatTime(item.duration)} secondes
+                    {formatTime((item as RestItem).duration)} secondes
                   </Text>
                 </View>
               </View>
@@ -348,7 +524,7 @@ export default function TrainingBuilder() {
           
           <View style={styles.itemActions}>
             <TouchableOpacity 
-              onPress={() => openModal('rest', item)} 
+              onPress={() => openRestModal(item as RestItem)} 
               style={styles.actionButton}
             >
               <Feather name="edit-2" size={18} color="#64748B" />
@@ -362,6 +538,69 @@ export default function TrainingBuilder() {
           </View>
         </TouchableOpacity>
       );
+    }
+  };
+
+  const renderCategoryItem = ({ item }: { item: ExerciseCategory }) => (
+    <TouchableOpacity
+      style={[styles.categoryItem, { borderLeftColor: item.color }]}
+      onPress={() => {
+        setSelectedCategory(item);
+        setModalSelectCategoryVisible(false);
+        setModalSelectExerciseVisible(true);
+      }}
+    >
+      <View style={styles.categoryIconContainer}>
+        <View style={[styles.categoryIcon, { backgroundColor: `${item.color}15` }]}>
+          <FontAwesome5 name={item.icon} size={22} color={item.color} />
+        </View>
+      </View>
+      
+      <View style={styles.categoryContent}>
+        <Text style={styles.categoryName}>{item.name}</Text>
+        <Text style={styles.categoryCount}>
+          {getExercisesByCategory(item.id).length} exercices
+        </Text>
+      </View>
+      
+      <Feather name="chevron-right" size={20} color="#94A3B8" />
+    </TouchableOpacity>
+  );
+
+  const renderExerciseItem = ({ item }: { item: PredefinedExercise }) => (
+    <TouchableOpacity
+      style={styles.exerciseListItem}
+      onPress={() => {
+        setSelectedExercise(item);
+        setModalSelectExerciseVisible(false);
+        setModalExerciseDetailsVisible(true);
+      }}
+    >
+      <View style={styles.exerciseListContent}>
+        <Text style={styles.exerciseListName}>{item.name}</Text>
+        <Text style={styles.exerciseListDescription} numberOfLines={2}>
+          {item.description}
+        </Text>
+        <View style={styles.exerciseListTags}>
+          <View style={[styles.difficultyBadge, getDifficultyColor(item.difficulty)]}>
+            <Text style={styles.difficultyText}>{item.difficulty}</Text>
+          </View>
+          <View style={styles.muscleBadge}>
+            <FontAwesome5 name="dumbbell" size={10} color="#64748B" />
+            <Text style={styles.muscleText}>{item.muscleGroups[0]}</Text>
+          </View>
+        </View>
+      </View>
+      <Feather name="chevron-right" size={20} color="#94A3B8" />
+    </TouchableOpacity>
+  );
+
+  const getDifficultyColor = (difficulty: string) => {
+    switch (difficulty) {
+      case 'Débutant': return { backgroundColor: '#38A16915', borderColor: '#38A169' };
+      case 'Intermédiaire': return { backgroundColor: '#D69E2E15', borderColor: '#D69E2E' };
+      case 'Avancé': return { backgroundColor: '#E53E3E15', borderColor: '#E53E3E' };
+      default: return { backgroundColor: '#CBD5E015', borderColor: '#CBD5E0' };
     }
   };
 
@@ -389,9 +628,14 @@ export default function TrainingBuilder() {
                 {trainingId ? 'Modifier' : 'Créer'} un Training
               </Text>
               {sequence.length > 0 && (
-                <Text style={styles.durationBadge}>
-                  ⏱️ {calculateTotalTime()}
-                </Text>
+                <>
+                  <Text style={styles.durationBadge}>
+                    ⏱️ {formatTotalTime(calculateTotalTime())}
+                  </Text>
+                  <Text style={styles.durationBadge}>
+                    🔥 {calculateTotalCalories()} kcal
+                  </Text>
+                </>
               )}
             </View>
             
@@ -430,7 +674,7 @@ export default function TrainingBuilder() {
             <View style={styles.addButtons}>
               <TouchableOpacity
                 style={[styles.addButton, styles.exerciseButton]}
-                onPress={() => openModal('exercise')}
+                onPress={openExerciseModal}
               >
                 <Ionicons name="add-circle-outline" size={22} color="#fff" />
                 <Text style={styles.addButtonText}>Exercice</Text>
@@ -438,7 +682,7 @@ export default function TrainingBuilder() {
               
               <TouchableOpacity
                 style={[styles.addButton, styles.restButton]}
-                onPress={() => openModal('rest')}
+                onPress={() => openRestModal()}
               >
                 <Ionicons name="time-outline" size={22} color="#fff" />
                 <Text style={styles.addButtonText}>Repos</Text>
@@ -482,7 +726,7 @@ export default function TrainingBuilder() {
               <View style={styles.fabMenu}>
                 <TouchableOpacity
                   style={[styles.fabMenuItem, { bottom: 140 }]}
-                  onPress={() => openModal('exercise')}
+                  onPress={openExerciseModal}
                 >
                   <View style={[styles.fabMenuIcon, { backgroundColor: '#4A6FA5' }]}>
                     <FontAwesome5 name="dumbbell" size={20} color="#fff" />
@@ -494,7 +738,7 @@ export default function TrainingBuilder() {
                 
                 <TouchableOpacity
                   style={[styles.fabMenuItem, { bottom: 80 }]}
-                  onPress={() => openModal('rest')}
+                  onPress={() => openRestModal()}
                 >
                   <View style={[styles.fabMenuIcon, { backgroundColor: '#DC2626' }]}>
                     <Feather name="coffee" size={20} color="#fff" />
@@ -531,200 +775,384 @@ export default function TrainingBuilder() {
           </>
         )}
 
-        {/* Modal élégant - NE SE FERME PAS EN CLIQUANT DEHORS */}
-        <Modal 
-          visible={modalVisible} 
-          animationType="slide" 
+        {/* Modal 1 : Sélection de la catégorie */}
+        <Modal
+          visible={modalSelectCategoryVisible}
+          animationType="slide"
+          transparent
+          statusBarTranslucent
+          onRequestClose={() => setModalSelectCategoryVisible(false)}
+        >
+          <View style={styles.modalContainer}>
+            <View style={styles.modalContent}>
+              <View style={styles.modalHeader}>
+                <View style={styles.modalIconContainer}>
+                  <View style={styles.modalExerciseIcon}>
+                    <FontAwesome5 name="dumbbell" size={24} color="#4A6FA5" />
+                  </View>
+                </View>
+                <Text style={styles.modalTitle}>
+                  Choisir une catégorie
+                </Text>
+                <Text style={styles.modalSubtitle}>
+                  Sélectionnez le groupe musculaire ciblé
+                </Text>
+              </View>
+              
+              <FlatList
+                data={categories}
+                keyExtractor={(item) => item.id}
+                renderItem={renderCategoryItem}
+                contentContainerStyle={styles.modalScrollContent}
+                showsVerticalScrollIndicator={false}
+              />
+              
+              <View style={styles.modalActions}>
+                <TouchableOpacity
+                  style={[styles.modalActionButton, styles.cancelAction]}
+                  onPress={() => setModalSelectCategoryVisible(false)}
+                >
+                  <Text style={styles.cancelActionText}>Annuler</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+
+        {/* Modal 2 : Sélection de l'exercice */}
+        <Modal
+          visible={modalSelectExerciseVisible}
+          animationType="slide"
           transparent
           statusBarTranslucent
           onRequestClose={() => {
-            // Gestion du bouton retour Android
-            handleCancelModal();
+            setModalSelectExerciseVisible(false);
+            setModalSelectCategoryVisible(true);
           }}
+        >
+          <View style={styles.modalContainer}>
+            <View style={styles.modalContent}>
+              <View style={styles.modalHeader}>
+                <TouchableOpacity
+                  style={styles.modalBackButton}
+                  onPress={() => {
+                    setModalSelectExerciseVisible(false);
+                    setModalSelectCategoryVisible(true);
+                  }}
+                >
+                  <Ionicons name="arrow-back" size={24} color="#4A6FA5" />
+                </TouchableOpacity>
+                
+                <View style={styles.modalIconContainer}>
+                  {selectedCategory && (
+                    <View style={[styles.modalExerciseIcon, { backgroundColor: `${selectedCategory.color}15` }]}>
+                      <FontAwesome5 name={selectedCategory.icon} size={24} color={selectedCategory.color} />
+                    </View>
+                  )}
+                </View>
+                <Text style={styles.modalTitle}>
+                  {selectedCategory?.name}
+                </Text>
+                <Text style={styles.modalSubtitle}>
+                  Choisissez un exercice
+                </Text>
+              </View>
+              
+              <FlatList
+                data={selectedCategory ? getExercisesByCategory(selectedCategory.id) : []}
+                keyExtractor={(item) => item.id}
+                renderItem={renderExerciseItem}
+                contentContainerStyle={styles.modalScrollContent}
+                showsVerticalScrollIndicator={false}
+              />
+              
+              <View style={styles.modalActions}>
+                <TouchableOpacity
+                  style={[styles.modalActionButton, styles.cancelAction]}
+                  onPress={() => {
+                    setModalSelectExerciseVisible(false);
+                    setModalSelectCategoryVisible(true);
+                  }}
+                >
+                  <Text style={styles.cancelActionText}>Retour</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+
+        {/* Modal 3 : Détails de l'exercice */}
+        <Modal
+          visible={modalExerciseDetailsVisible}
+          animationType="slide"
+          transparent
+          statusBarTranslucent
+          onRequestClose={handleCancelModal}
         >
           <KeyboardAvoidingView
             behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
             style={styles.modalContainer}
             keyboardVerticalOffset={Platform.OS === 'ios' ? 50 : 0}
           >
-            {/* Fond non cliquable */}
-            <View style={styles.modalBackdrop}>
-              <View style={styles.modalContent}>
-                <View style={styles.modalHeader}>
-                  <View style={styles.modalIconContainer}>
-                    {currentType === 'exercise' ? (
-                      <View style={styles.modalExerciseIcon}>
-                        <FontAwesome5 name="dumbbell" size={24} color="#4A6FA5" />
-                      </View>
-                    ) : (
-                      <View style={styles.modalRestIcon}>
-                        <Feather name="coffee" size={24} color="#DC2626" />
-                      </View>
-                    )}
-                  </View>
-                  <Text style={styles.modalTitle}>
-                    {editingItemId ? 'Modifier' : 'Nouveau'} {currentType === 'exercise' ? 'exercice' : 'repos'}
-                  </Text>
-                  <Text style={styles.modalSubtitle}>
-                    {editingItemId ? 'Mettez à jour les détails' : 'Remplissez les informations ci-dessous'}
-                  </Text>
-                </View>
-                
-                <ScrollView 
-                  style={styles.modalScroll}
-                  contentContainerStyle={styles.modalScrollContent}
-                  showsVerticalScrollIndicator={false}
-                  keyboardShouldPersistTaps="handled"
+            <View style={styles.modalContent}>
+              <View style={styles.modalHeader}>
+                <TouchableOpacity
+                  style={styles.modalBackButton}
+                  onPress={() => {
+                    setModalExerciseDetailsVisible(false);
+                    setModalSelectExerciseVisible(true);
+                  }}
                 >
-                  {currentType === 'exercise' ? (
-                    <>
-                      <View style={styles.inputGroup}>
-                        <Text style={styles.inputLabel}>Nom de l'exercice</Text>
-                        <View style={styles.inputWithIcon}>
-                          <Feather name="type" size={20} color="#94A3B8" style={styles.inputIcon} />
-                          <TextInput
-                            style={styles.modalInput}
-                            placeholder="ex: Pompes, Squats, Burpees..."
-                            placeholderTextColor="#CBD5E1"
-                            value={exName}
-                            onChangeText={(text) => handleInputChange(setExName, text)}
-                          />
-                        </View>
-                      </View>
-                      
-                      <View style={styles.grid}>
-                        <View style={styles.gridColumn}>
-                          <Text style={styles.inputLabel}>Séries</Text>
-                          <View style={styles.counterInput}>
-                            <TouchableOpacity
-                              style={styles.counterButton}
-                              onPress={() => {
-                                const current = parseInt(exSets) || 1;
-                                if (current > 1) {
-                                  handleInputChange(setExSets, (current - 1).toString());
-                                }
-                              }}
-                            >
-                              <Text style={styles.counterButtonText}>−</Text>
-                            </TouchableOpacity>
-                            <TextInput
-                              style={styles.counterValue}
-                              value={exSets}
-                              onChangeText={(text) => handleInputChange(setExSets, text)}
-                              keyboardType="number-pad"
-                              textAlign="center"
-                            />
-                            <TouchableOpacity
-                              style={styles.counterButton}
-                              onPress={() => {
-                                const current = parseInt(exSets) || 1;
-                                handleInputChange(setExSets, (current + 1).toString());
-                              }}
-                            >
-                              <Text style={styles.counterButtonText}>+</Text>
-                            </TouchableOpacity>
-                          </View>
-                        </View>
-                        
-                        <View style={styles.gridColumn}>
-                          <Text style={styles.inputLabel}>Répétitions</Text>
-                          <View style={styles.counterInput}>
-                            <TouchableOpacity
-                              style={styles.counterButton}
-                              onPress={() => {
-                                const current = parseInt(exReps) || 1;
-                                if (current > 1) {
-                                  handleInputChange(setExReps, (current - 1).toString());
-                                }
-                              }}
-                            >
-                              <Text style={styles.counterButtonText}>−</Text>
-                            </TouchableOpacity>
-                            <TextInput
-                              style={styles.counterValue}
-                              value={exReps}
-                              onChangeText={(text) => handleInputChange(setExReps, text)}
-                              keyboardType="number-pad"
-                              textAlign="center"
-                            />
-                            <TouchableOpacity
-                              style={styles.counterButton}
-                              onPress={() => {
-                                const current = parseInt(exReps) || 1;
-                                handleInputChange(setExReps, (current + 1).toString());
-                              }}
-                            >
-                              <Text style={styles.counterButtonText}>+</Text>
-                            </TouchableOpacity>
-                          </View>
-                        </View>
-                      </View>
-                      
-                      <View style={styles.grid}>
-                        <View style={styles.gridColumn}>
-                          <Text style={styles.inputLabel}>Temps par rép (s)</Text>
-                          <View style={styles.numberInputContainer}>
-                            <Feather name="clock" size={18} color="#94A3B8" style={styles.inputIcon} />
-                            <TextInput
-                              style={styles.numberInput}
-                              placeholder="1.5"
-                              keyboardType="decimal-pad"
-                              value={exRepInterval}
-                              onChangeText={(text) => handleInputChange(setExRepInterval, text)}
-                              textAlign="right"
-                            />
-                          </View>
-                        </View>
-                        
-                        <View style={styles.gridColumn}>
-                          <Text style={styles.inputLabel}>Repos (s)</Text>
-                          <View style={styles.numberInputContainer}>
-                            <Feather name="pause-circle" size={18} color="#94A3B8" style={styles.inputIcon} />
-                            <TextInput
-                              style={styles.numberInput}
-                              placeholder="60.0"
-                              keyboardType="decimal-pad"
-                              value={exRest}
-                              onChangeText={(text) => handleInputChange(setExRest, text)}
-                              textAlign="right"
-                            />
-                          </View>
-                        </View>
-                      </View>
-                    </>
-                  ) : (
-                    <View style={styles.fullWidthInput}>
-                      <Text style={styles.inputLabel}>Durée du repos (secondes)</Text>
-                      <View style={styles.numberInputContainer}>
-                        <Feather name="coffee" size={20} color="#94A3B8" style={styles.inputIcon} />
-                        <TextInput
-                          style={styles.modalInput}
-                          placeholder="ex: 30.5"
-                          keyboardType="decimal-pad"
-                          value={restDuration}
-                          onChangeText={(text) => handleInputChange(setRestDuration, text)}
-                        />
-                      </View>
+                  <Ionicons name="arrow-back" size={24} color="#4A6FA5" />
+                </TouchableOpacity>
+                
+                <View style={styles.modalIconContainer}>
+                  {selectedCategory && (
+                    <View style={[styles.modalExerciseIcon, { backgroundColor: `${selectedCategory.color}15` }]}>
+                      <FontAwesome5 name={selectedCategory.icon} size={24} color={selectedCategory.color} />
                     </View>
                   )}
-                </ScrollView>
-                
-                <View style={styles.modalActions}>
-                  <TouchableOpacity
-                    style={[styles.modalActionButton, styles.cancelAction]}
-                    onPress={handleCancelModal}
-                  >
-                    <Text style={styles.cancelActionText}>Annuler</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[styles.modalActionButton, styles.confirmAction]}
-                    onPress={addOrUpdateItem}
-                  >
-                    <Text style={styles.confirmActionText}>
-                      {editingItemId ? 'Mettre à jour' : 'Ajouter'}
-                    </Text>
-                  </TouchableOpacity>
                 </View>
+                
+                <View style={styles.exerciseTitleContainer}>
+                  <Text style={styles.modalTitle} numberOfLines={1}>
+                    {selectedExercise?.name}
+                  </Text>
+                  {selectedCategory && (
+                    <View style={[styles.categoryBadgeSmall, { backgroundColor: `${selectedCategory.color}15` }]}>
+                      <Text style={[styles.categoryTextSmall, { color: selectedCategory.color }]}>
+                        {selectedCategory.name}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+                
+                <Text style={styles.modalSubtitle}>
+                  {selectedExercise?.description}
+                </Text>
+                
+                <View style={styles.exerciseTags}>
+                  <View style={[styles.difficultyBadge, getDifficultyColor(selectedExercise?.difficulty || 'Débutant')]}>
+                    <Text style={styles.difficultyText}>{selectedExercise?.difficulty}</Text>
+                  </View>
+                  <View style={styles.muscleBadge}>
+                    <FontAwesome5 name="dumbbell" size={10} color="#64748B" />
+                    <Text style={styles.muscleText}>
+                      {selectedExercise?.muscleGroups.join(', ')}
+                    </Text>
+                  </View>
+                </View>
+              </View>
+              
+              <ScrollView 
+                style={styles.modalScroll}
+                contentContainerStyle={styles.modalScrollContent}
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+              >
+                {/* Configuration des séries */}
+                <View style={styles.setsConfiguration}>
+                  <View style={styles.setsHeaderRow}>
+                    <Text style={styles.setsTitle}>Configuration des séries</Text>
+                    <TouchableOpacity style={styles.addSetButton} onPress={addSet}>
+                      <Ionicons name="add-circle" size={24} color="#4A6FA5" />
+                    </TouchableOpacity>
+                  </View>
+                  
+                  {exSets.map((set, index) => (
+                    <View key={index} style={styles.setRow}>
+                      <View style={styles.setNumberContainer}>
+                        <Text style={styles.setNumberText}>Série {index + 1}</Text>
+                      </View>
+                      
+                      <View style={styles.setInputs}>
+                        <View style={styles.setInputGroup}>
+                          <Text style={styles.setInputLabel}>Reps</Text>
+                          <View style={styles.counterInputSmall}>
+                            <TouchableOpacity
+                              style={styles.counterButtonSmall}
+                              onPress={() => {
+                                const current = set.reps || 1;
+                                if (current > 1) {
+                                  updateSetReps(index, (current - 1).toString());
+                                }
+                              }}
+                            >
+                              <Text style={styles.counterButtonTextSmall}>−</Text>
+                            </TouchableOpacity>
+                            <TextInput
+                              style={styles.counterValueSmall}
+                              value={set.reps.toString()}
+                              onChangeText={(text) => updateSetReps(index, text)}
+                              keyboardType="number-pad"
+                              textAlign="center"
+                            />
+                            <TouchableOpacity
+                              style={styles.counterButtonSmall}
+                              onPress={() => {
+                                const current = set.reps || 1;
+                                updateSetReps(index, (current + 1).toString());
+                              }}
+                            >
+                              <Text style={styles.counterButtonTextSmall}>+</Text>
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+                        
+                        <View style={styles.setInputGroup}>
+                          <Text style={styles.setInputLabel}>Poids (kg)</Text>
+                          <View style={styles.numberInputContainerSmall}>
+                            <TextInput
+                              style={styles.numberInputSmall}
+                              placeholder="Optionnel"
+                              keyboardType="decimal-pad"
+                              value={set.weight?.toString() || ''}
+                              onChangeText={(text) => updateSetWeight(index, text)}
+                              textAlign="center"
+                            />
+                          </View>
+                        </View>
+                        
+                        <TouchableOpacity
+                          style={styles.removeSetButton}
+                          onPress={() => removeSet(index)}
+                          disabled={exSets.length <= 1}
+                        >
+                          <Feather name="trash-2" size={18} color={exSets.length <= 1 ? "#CBD5E0" : "#EF4444"} />
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  ))}
+                </View>
+                
+                <View style={styles.grid}>
+                  <View style={styles.gridColumn}>
+                    <Text style={styles.inputLabel}>Temps par rép (s)</Text>
+                    <View style={styles.numberInputContainer}>
+                      <Feather name="clock" size={18} color="#94A3B8" style={styles.inputIcon} />
+                      <TextInput
+                        style={styles.numberInput}
+                        placeholder="1.5"
+                        keyboardType="decimal-pad"
+                        value={exRepInterval}
+                        onChangeText={(text) => handleInputChange(setExRepInterval, text)}
+                        textAlign="right"
+                      />
+                    </View>
+                  </View>
+                  
+                  <View style={styles.gridColumn}>
+                    <Text style={styles.inputLabel}>Repos entre séries (s)</Text>
+                    <View style={styles.numberInputContainer}>
+                      <Feather name="pause-circle" size={18} color="#94A3B8" style={styles.inputIcon} />
+                      <TextInput
+                        style={styles.numberInput}
+                        placeholder="60.0"
+                        keyboardType="decimal-pad"
+                        value={exRest}
+                        onChangeText={(text) => handleInputChange(setExRest, text)}
+                        textAlign="right"
+                      />
+                    </View>
+                  </View>
+                </View>
+                
+                <View style={styles.caloriesPreview}>
+                  <Ionicons name="flame-outline" size={20} color="#FF5900" />
+                  <Text style={styles.caloriesText}>
+                    Calories estimées : {calculateExerciseCalories({
+                      sets: exSets,
+                      repInterval: parseFloat(exRepInterval) || 1.0,
+                      rest: parseFloat(exRest) || 60.0,
+                    })} kcal
+                  </Text>
+                </View>
+              </ScrollView>
+              
+              <View style={styles.modalActions}>
+                <TouchableOpacity
+                  style={[styles.modalActionButton, styles.cancelAction]}
+                  onPress={handleCancelModal}
+                >
+                  <Text style={styles.cancelActionText}>Annuler</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.modalActionButton, styles.confirmAction]}
+                  onPress={addOrUpdateExercise}
+                >
+                  <Text style={styles.confirmActionText}>
+                    {editingItemId ? 'Mettre à jour' : 'Ajouter'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </KeyboardAvoidingView>
+        </Modal>
+
+        {/* Modal 4 : Repos */}
+        <Modal
+          visible={modalRestVisible}
+          animationType="slide"
+          transparent
+          statusBarTranslucent
+          onRequestClose={handleCancelModal}
+        >
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+            style={styles.modalContainer}
+            keyboardVerticalOffset={Platform.OS === 'ios' ? 50 : 0}
+          >
+            <View style={styles.modalContent}>
+              <View style={styles.modalHeader}>
+                <View style={styles.modalIconContainer}>
+                  <View style={styles.modalRestIcon}>
+                    <Feather name="coffee" size={24} color="#DC2626" />
+                  </View>
+                </View>
+                <Text style={styles.modalTitle}>
+                  {editingItemId ? 'Modifier le repos' : 'Nouveau repos'}
+                </Text>
+                <Text style={styles.modalSubtitle}>
+                  {editingItemId ? 'Mettez à jour la durée' : 'Définissez la durée du repos'}
+                </Text>
+              </View>
+              
+              <ScrollView 
+                style={styles.modalScroll}
+                contentContainerStyle={styles.modalScrollContent}
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+              >
+                <View style={styles.fullWidthInput}>
+                  <Text style={styles.inputLabel}>Durée du repos (secondes)</Text>
+                  <View style={styles.numberInputContainer}>
+                    <Feather name="coffee" size={20} color="#94A3B8" style={styles.inputIcon} />
+                    <TextInput
+                      style={styles.modalInput}
+                      placeholder="ex: 30.5"
+                      keyboardType="decimal-pad"
+                      value={restDuration}
+                      onChangeText={(text) => handleInputChange(setRestDuration, text)}
+                    />
+                  </View>
+                </View>
+              </ScrollView>
+              
+              <View style={styles.modalActions}>
+                <TouchableOpacity
+                  style={[styles.modalActionButton, styles.cancelAction]}
+                  onPress={handleCancelModal}
+                >
+                  <Text style={styles.cancelActionText}>Annuler</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.modalActionButton, styles.confirmAction]}
+                  onPress={addOrUpdateRest}
+                >
+                  <Text style={styles.confirmActionText}>
+                    {editingItemId ? 'Mettre à jour' : 'Ajouter'}
+                  </Text>
+                </TouchableOpacity>
               </View>
             </View>
           </KeyboardAvoidingView>
@@ -793,6 +1221,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 4,
     borderRadius: 12,
+    marginTop: 2,
   },
   saveButtonSmall: {
     backgroundColor: '#4A6FA5',
@@ -965,7 +1394,6 @@ const styles = StyleSheet.create({
     width: 40,
     height: 40,
     borderRadius: 12,
-    backgroundColor: 'rgba(74, 111, 165, 0.1)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -980,14 +1408,64 @@ const styles = StyleSheet.create({
   itemContent: {
     flex: 1,
   },
+  itemHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
   itemTitle: {
     fontSize: 17,
     fontWeight: '700',
     color: '#1E293B',
-    marginBottom: 8,
+    flex: 1,
+    marginRight: 8,
   },
   restTitle: {
     color: '#DC2626',
+  },
+  categoryBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  categoryText: {
+    fontSize: 10,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+  },
+  setsInfoContainer: {
+    marginBottom: 12,
+  },
+  setsHeader: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#4A6FA5',
+    marginBottom: 8,
+  },
+  setsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 8,
+  },
+  setBadge: {
+    backgroundColor: 'rgba(74, 111, 165, 0.08)',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    minWidth: 70,
+  },
+  setNumber: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#4A6FA5',
+    marginBottom: 2,
+  },
+  setDetails: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#4A6FA5',
   },
   statsContainer: {
     flexDirection: 'row',
@@ -1106,16 +1584,13 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: 'rgba(0, 0, 0, 0.5)',
   },
-  modalBackdrop: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
   modalContent: {
     backgroundColor: '#FFFFFF',
     borderTopLeftRadius: 32,
     borderTopRightRadius: 32,
     paddingBottom: Platform.OS === 'ios' ? 48 : 24,
     maxHeight: height * 0.85,
+    marginTop: 'auto',
   },
   modalHeader: {
     alignItems: 'center',
@@ -1124,6 +1599,12 @@ const styles = StyleSheet.create({
     paddingBottom: 24,
     borderBottomWidth: 1,
     borderBottomColor: '#F1F5F9',
+  },
+  modalBackButton: {
+    position: 'absolute',
+    left: 24,
+    top: 32,
+    zIndex: 1,
   },
   modalIconContainer: {
     marginBottom: 16,
@@ -1282,5 +1763,239 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '700',
     color: '#FFFFFF',
+  },
+  // Styles pour les catégories
+  categoryItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 16,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    marginBottom: 12,
+    borderLeftWidth: 4,
+    borderLeftColor: '#4A6FA5',
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
+  },
+  categoryIconContainer: {
+    marginRight: 16,
+  },
+  categoryIcon: {
+    width: 48,
+    height: 48,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  categoryContent: {
+    flex: 1,
+  },
+  categoryName: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: '#1E293B',
+    marginBottom: 4,
+  },
+  categoryCount: {
+    fontSize: 14,
+    color: '#64748B',
+  },
+  // Styles pour les exercices
+  exerciseListItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 16,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
+  },
+  exerciseListContent: {
+    flex: 1,
+  },
+  exerciseListName: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: '#1E293B',
+    marginBottom: 6,
+  },
+  exerciseListDescription: {
+    fontSize: 14,
+    color: '#64748B',
+    marginBottom: 8,
+    lineHeight: 20,
+  },
+  exerciseListTags: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  difficultyBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  difficultyText: {
+    fontSize: 11,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+  },
+  muscleBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    gap: 4,
+  },
+  muscleText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#64748B',
+  },
+  // Styles pour le titre de l'exercice
+  exerciseTitleContainer: {
+    alignItems: 'center',
+    width: '100%',
+    marginBottom: 8,
+  },
+  categoryBadgeSmall: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    marginTop: 8,
+  },
+  categoryTextSmall: {
+    fontSize: 12,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+  },
+  exerciseTags: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 12,
+  },
+  caloriesPreview: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255, 89, 0, 0.08)',
+    padding: 16,
+    borderRadius: 16,
+    marginTop: 8,
+    gap: 8,
+  },
+  caloriesText: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#FF5900',
+  },
+  // Styles pour la configuration des séries
+  setsConfiguration: {
+    marginBottom: 24,
+  },
+  setsHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 16,
+  },
+  setsTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: '#1E293B',
+  },
+  addSetButton: {
+    padding: 4,
+  },
+  setRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 12,
+    backgroundColor: '#F8FAFF',
+    borderRadius: 12,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  setNumberContainer: {
+    width: 80,
+  },
+  setNumberText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#4A6FA5',
+  },
+  setInputs: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  setInputGroup: {
+    flex: 1,
+  },
+  setInputLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#64748B',
+    marginBottom: 4,
+  },
+  counterInputSmall: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingHorizontal: 8,
+  },
+  counterButtonSmall: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  counterButtonTextSmall: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: '#4A6FA5',
+    lineHeight: 20,
+  },
+  counterValueSmall: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#1E293B',
+    minWidth: 30,
+    textAlign: 'center',
+    paddingHorizontal: 4,
+  },
+  numberInputContainerSmall: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingHorizontal: 8,
+  },
+  numberInputSmall: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#1E293B',
+    paddingVertical: 8,
+    textAlign: 'center',
+  },
+  removeSetButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#FEF2F2',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 4,
   },
 });

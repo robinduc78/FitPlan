@@ -12,32 +12,8 @@ import {
   Alert,
 } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
-import { getTrainings } from './storage';
+import { getTrainings, type Training, type ExerciseItem, type RestItem } from './storage';
 import { Ionicons, Feather } from '@expo/vector-icons';
-
-type ExerciseItem = {
-  id: string;
-  type: 'exercise';
-  name: string;
-  sets: number;
-  reps: number;
-  repInterval: number;
-  rest: number;
-};
-
-type RestItem = {
-  id: string;
-  type: 'rest';
-  duration: number;
-};
-
-type SequenceItem = ExerciseItem | RestItem;
-
-type Training = {
-  id: string;
-  name: string;
-  sequence: SequenceItem[];
-};
 
 type TrainingState = 'initial' | 'exercise' | 'rest' | 'betweenSets' | 'finished';
 
@@ -45,9 +21,9 @@ export default function StartTraining() {
   const { trainingId } = useLocalSearchParams();
   const [training, setTraining] = useState<Training | null>(null);
   const [trainingState, setTrainingState] = useState<TrainingState>('initial');
-  const [timeLeft, setTimeLeft] = useState(10);
+  const [timeLeft, setTimeLeft] = useState(3);
   const [currentItemIndex, setCurrentItemIndex] = useState(0);
-  const [currentSet, setCurrentSet] = useState(1);
+  const [currentSet, setCurrentSet] = useState(0); // Index du set (0-based)
   const [currentRep, setCurrentRep] = useState(1);
   const [isPaused, setIsPaused] = useState(false);
   const [isResting, setIsResting] = useState(false);
@@ -64,6 +40,9 @@ export default function StartTraining() {
   const [totalTimeRemaining, setTotalTimeRemaining] = useState<number>(0);
   const totalTrainingTimeRef = useRef<number>(0);
   const initialCountdownRef = useRef<any>(null);
+  
+  // Constantes
+  const INITIAL_COUNTDOWN = 3;
 
   // Fonction pour obtenir le premier exercice
   const getFirstExercise = () => {
@@ -78,46 +57,48 @@ export default function StartTraining() {
     return null;
   };
 
+  // Fonction pour obtenir le prochain exercice
+  const getNextExercise = () => {
+    if (!training) return null;
+    
+    // Chercher le prochain item de type exercise
+    for (let i = currentItemIndex + 1; i < training.sequence.length; i++) {
+      if (training.sequence[i].type === 'exercise') {
+        return training.sequence[i] as ExerciseItem;
+      }
+    }
+    
+    return null;
+  };
+
+  // Calculer la progression du training
+  const getTrainingProgressPercent = () => {
+    if (!training || totalTrainingTimeRef.current === 0) return 0;
+    
+    // Temps total du training + compte à rebours initial
+    const totalDuration = totalTrainingTimeRef.current + INITIAL_COUNTDOWN;
+    const timeElapsed = totalDuration - totalTimeRemaining;
+    
+    return Math.max(0, Math.min(100, (timeElapsed / totalDuration) * 100));
+  };
+
   // Charger le training
   useEffect(() => {
     const loadTraining = async () => {
       const trainings = await getTrainings();
       const found = trainings.find((t: Training) => t.id === trainingId);
       if (found) {
-        const updatedSequence = found.sequence.map((item: SequenceItem) => {
-          if (item.type === 'exercise' && !('repInterval' in item)) {
-            const exerciseItem = item as ExerciseItem;
-            return { ...exerciseItem, repInterval: 1.0 };
-          }
-          return item;
-        });
-        const trainingData = { ...found, sequence: updatedSequence };
-        setTraining(trainingData);
+        setTraining(found);
         
-        // Calculer le temps total du training
-        const totalTime = getTotalTrainingTime(trainingData);
+        // Utiliser le temps total stocké
+        const totalTime = found.totalTime || 0;
         totalTrainingTimeRef.current = totalTime;
-        setTotalTimeRemaining(totalTime + 10); // Ajouter les 10 secondes initiales
+        setTotalTimeRemaining(totalTime + INITIAL_COUNTDOWN);
       }
     };
     loadTraining();
   }, [trainingId]);
 
-  // Fonction pour calculer le temps total du training
-  const getTotalTrainingTime = (trainingData: Training) => {
-    if (!trainingData) return 0;
-    
-    let totalTime = 0;
-    trainingData.sequence.forEach((item: SequenceItem) => {
-      if (item.type === 'exercise') {
-        totalTime += item.sets * (item.reps * item.repInterval) + (item.sets - 1) * item.rest;
-      } else {
-        totalTime += item.duration;
-      }
-    });
-    
-    return Math.round(totalTime);
-  };
 
   // Animation de pulse
   useEffect(() => {
@@ -126,13 +107,13 @@ export default function StartTraining() {
         Animated.sequence([
           Animated.timing(fadeAnim, {
             toValue: 0.7,
-            duration: 1000,
+            duration: 300,
             easing: Easing.inOut(Easing.ease),
             useNativeDriver: true,
           }),
           Animated.timing(fadeAnim, {
             toValue: 1,
-            duration: 1000,
+            duration: 300,
             easing: Easing.inOut(Easing.ease),
             useNativeDriver: true,
           }),
@@ -149,7 +130,7 @@ export default function StartTraining() {
   // Timer pour le compte à rebours initial
   useEffect(() => {
     if (trainingState === 'initial' && isStarted && !isPaused) {
-      let count = 10;
+      let count = INITIAL_COUNTDOWN;
       setTimeLeft(count);
       
       initialCountdownRef.current = setInterval(() => {
@@ -211,20 +192,6 @@ export default function StartTraining() {
     };
   }, [isPaused, trainingState, currentItemIndex, currentSet, currentRep, training, isStarted, timeLeft]);
 
-  // Fonction pour obtenir le prochain exercice
-  const getNextExercise = () => {
-    if (!training) return null;
-    
-    // Chercher le prochain item de type exercise
-    for (let i = currentItemIndex + 1; i < training.sequence.length; i++) {
-      if (training.sequence[i].type === 'exercise') {
-        return training.sequence[i] as ExerciseItem;
-      }
-    }
-    
-    return null;
-  };
-
   const formatTime = (seconds: number, isRest: boolean = false) => {
     if (isRest || seconds % 1 === 0) {
       return Math.round(seconds).toString();
@@ -280,12 +247,13 @@ export default function StartTraining() {
     const firstItem = training.sequence[0];
     if (firstItem.type === 'exercise') {
       setTrainingState('exercise');
+      setCurrentSet(0);
       setCurrentRep(1);
-      setTimeLeft(firstItem.repInterval);
+      setTimeLeft((firstItem as ExerciseItem).repInterval);
       setIsResting(false);
     } else {
       setTrainingState('rest');
-      setTimeLeft(firstItem.duration);
+      setTimeLeft((firstItem as RestItem).duration);
       setIsResting(true);
     }
   };
@@ -294,13 +262,14 @@ export default function StartTraining() {
     if (!training) return;
 
     const currentItem = training.sequence[currentItemIndex] as ExerciseItem;
+    const currentSetData = currentItem.sets[currentSet];
     
-    if (currentRep < currentItem.reps) {
+    if (currentRep < currentSetData.reps) {
       setCurrentRep(prev => prev + 1);
       setTimeLeft(currentItem.repInterval);
       Vibration.vibrate(100);
     } else {
-      if (currentSet < currentItem.sets) {
+      if (currentSet < currentItem.sets.length - 1) {
         setTrainingState('betweenSets');
         setTimeLeft(currentItem.rest);
         setIsResting(true);
@@ -340,7 +309,7 @@ export default function StartTraining() {
     }
 
     setCurrentItemIndex(nextIndex);
-    setCurrentSet(1);
+    setCurrentSet(0);
     setCurrentRep(1);
 
     const nextItem = training.sequence[nextIndex];
@@ -413,6 +382,7 @@ export default function StartTraining() {
   const currentItem = training.sequence[currentItemIndex];
   const nextExercise = getNextExercise();
   const firstExercise = getFirstExercise();
+  const trainingProgressPercent = getTrainingProgressPercent();
 
   // Rendu du contenu selon l'état
   const renderContent = () => {
@@ -421,7 +391,7 @@ export default function StartTraining() {
         return (
           <>
             <View style={styles.initialHeader}>
-              <Ionicons name="barbell-outline" size={50} color="#FFD700" />
+              <Ionicons name="barbell-outline" size={50} color="#000000ff" />
               <Text style={styles.title}>Préparez-vous !</Text>
             </View>
             
@@ -437,7 +407,7 @@ export default function StartTraining() {
                 <Text style={styles.firstExerciseLabel}>Premier exercice:</Text>
                 <Text style={styles.firstExerciseName}>{firstExercise.name}</Text>
                 <Text style={styles.firstExerciseDetails}>
-                  {firstExercise.sets} séries × {firstExercise.reps} répétitions
+                  {firstExercise.sets.length} séries
                 </Text>
               </View>
             )}
@@ -446,15 +416,21 @@ export default function StartTraining() {
               <Text style={styles.trainingName}>{training.name}</Text>
               <View style={styles.trainingStats}>
                 <View style={styles.statItem}>
-                  <Feather name="activity" size={16} color="#FFD700" />
+                  <Feather name="activity" size={16} color="#00ff44ff" />
                   <Text style={styles.statText}>
                     {training.sequence.filter(item => item.type === 'exercise').length} exercices
                   </Text>
                 </View>
                 <View style={styles.statItem}>
-                  <Ionicons name="time-outline" size={16} color="#FFD700" />
+                  <Ionicons name="time-outline" size={16} color="#0000ffff" />
                   <Text style={styles.statText}>
-                    {formatTotalTime(totalTrainingTimeRef.current)}
+                    {formatTotalTime(training.totalTime || 0)}
+                  </Text>
+                </View>
+                <View style={styles.statItem}>
+                  <Ionicons name="flame-outline" size={16} color="#ff5900ff" />
+                  <Text style={styles.statText}>
+                    {training.totalCalories || 0} kcal
                   </Text>
                 </View>
               </View>
@@ -465,8 +441,11 @@ export default function StartTraining() {
       case 'exercise':
         if (!currentItem || currentItem.type !== 'exercise') return null;
         const exercise = currentItem as ExerciseItem;
-        const totalTimePerSet = exercise.reps * exercise.repInterval;
-        const progressPercent = ((totalTimePerSet - timeLeft) / totalTimePerSet) * 100;
+        const currentSetData = exercise.sets[currentSet];
+        // CORRECTION : Calculer la progression uniquement pour la répétition actuelle
+        const progressPercent = Math.max(0, Math.min(100, 
+          ((exercise.repInterval - timeLeft) / exercise.repInterval) * 100
+        ));
         
         return (
           <>
@@ -492,8 +471,13 @@ export default function StartTraining() {
               <>
                 <View style={styles.repInfo}>
                   <Text style={styles.repText}>
-                    Répétition {currentRep}/{exercise.reps}
+                    Série {currentSet + 1}/{exercise.sets.length} • Rép {currentRep}/{currentSetData.reps}
                   </Text>
+                  {currentSetData.weight && (
+                    <Text style={styles.weightText}>
+                      Poids: {currentSetData.weight}kg
+                    </Text>
+                  )}
                   <Text style={styles.repSubText}>
                     Temps par répétition: {formatTime(exercise.repInterval)}s
                   </Text>
@@ -508,14 +492,23 @@ export default function StartTraining() {
             )}
             
             <View style={styles.infoContainer}>
-              <View style={styles.infoRow}>
-                <View style={styles.infoItem}>
-                  <Text style={styles.infoLabel}>Série</Text>
-                  <Text style={styles.infoValue}>{currentSet}/{exercise.sets}</Text>
-                </View>
-                <View style={styles.infoItem}>
-                  <Text style={styles.infoLabel}>Repos entre séries</Text>
-                  <Text style={styles.infoValue}>{formatTime(exercise.rest, true)}s</Text>
+              <View style={styles.setsPreview}>
+                <Text style={styles.setsPreviewTitle}>Configuration des séries:</Text>
+                <View style={styles.setsList}>
+                  {exercise.sets.map((set, index) => (
+                    <View key={index} style={[
+                      styles.setPreviewItem,
+                      index === currentSet && styles.currentSetPreviewItem
+                    ]}>
+                      <Text style={[
+                        styles.setPreviewText,
+                        index === currentSet && styles.currentSetPreviewText
+                      ]}>
+                        S{index + 1}: {set.reps} rep{set.reps > 1 ? 's' : ''}
+                        {set.weight ? ` • ${set.weight}kg` : ''}
+                      </Text>
+                    </View>
+                  ))}
                 </View>
               </View>
             </View>
@@ -548,7 +541,7 @@ export default function StartTraining() {
                   <Text style={styles.nextExerciseLabel}>Exercice suivant:</Text>
                   <Text style={styles.nextExerciseName}>{nextExercise.name}</Text>
                   <Text style={styles.nextExerciseDetails}>
-                    {nextExercise.sets} séries × {nextExercise.reps} répétitions
+                    {nextExercise.sets.length} séries
                   </Text>
                 </View>
               )}
@@ -566,6 +559,7 @@ export default function StartTraining() {
       case 'betweenSets':
         if (!currentItem || currentItem.type !== 'exercise') return null;
         const exerciseRest = currentItem as ExerciseItem;
+        const nextSetData = exerciseRest.sets[currentSet + 1];
         
         return (
           <>
@@ -584,7 +578,8 @@ export default function StartTraining() {
                 {exerciseRest.name}
               </Text>
               <Text style={styles.infoText}>
-                Série {currentSet} terminée - Prochaine série: {exerciseRest.reps} répétitions
+                Série {currentSet + 1} terminée • Prochaine série: {nextSetData?.reps || 0} répétitions
+                {nextSetData?.weight ? ` • ${nextSetData.weight}kg` : ''}
               </Text>
               <View style={styles.progressBar}>
                 <View style={[styles.progressFill, { 
@@ -599,7 +594,7 @@ export default function StartTraining() {
         return (
           <>
             <View style={styles.finishedHeader}>
-              <Ionicons name="trophy-outline" size={60} color="#FFD700" />
+              <Ionicons name="diamond-outline" size={60} color="#c5c5c5ff" />
               <Text style={styles.title}>TRAINING TERMINÉ !</Text>
             </View>
             
@@ -609,18 +604,25 @@ export default function StartTraining() {
               <Text style={styles.trainingName}>{training.name}</Text>
               <View style={styles.statsGrid}>
                 <View style={styles.statCard}>
-                  <Ionicons name="barbell-outline" size={24} color="#4A6FA5" />
+                  <Ionicons name="barbell-outline" size={24} color="#4aa553ff" />
                   <Text style={styles.statCardValue}>
                     {training.sequence.filter(item => item.type === 'exercise').length}
                   </Text>
                   <Text style={styles.statCardLabel}>Exercices</Text>
                 </View>
                 <View style={styles.statCard}>
-                  <Ionicons name="timer-outline" size={24} color="#4A6FA5" />
+                  <Ionicons name="timer-outline" size={24} color="#0342a1ff" />
                   <Text style={styles.statCardValue}>
-                    {formatTotalTime(totalTrainingTimeRef.current)}
+                    {formatTotalTime(training.totalTime || 0)}
                   </Text>
                   <Text style={styles.statCardLabel}>Durée totale</Text>
+                </View>
+                <View style={styles.statCard}>
+                  <Ionicons name="flame-outline" size={24} color="#ff5900ff" />
+                  <Text style={styles.statCardValue}>
+                    {training.totalCalories || 0} 
+                  </Text>
+                  <Text style={styles.statCardLabel}>kcal brulés</Text>
                 </View>
               </View>
             </View>
@@ -708,19 +710,17 @@ export default function StartTraining() {
         <View style={styles.progressContainer}>
           <View style={styles.progressInfo}>
             <Text style={styles.progressText}>
-              Élément {currentItemIndex + 1}/{training.sequence.length}
+              {formatTotalTime(totalTimeRemaining)} restants
             </Text>
-            {currentItem.type === 'exercise' && (
-              <Text style={styles.progressText}>
-                • Série {currentSet}/{(currentItem as ExerciseItem).sets}
-              </Text>
-            )}
+            <Text style={styles.progressText}>
+              • {formatTotalTime(totalTrainingTimeRef.current + INITIAL_COUNTDOWN - totalTimeRemaining)} écoulés
+            </Text>
           </View>
           <View style={styles.progressBarContainer}>
-            <View style={[styles.progressBarBackground, { width: '100%' }]}>
+            <View style={styles.progressBarBackground}>
               <View style={[
                 styles.progressBarFill, 
-                { width: `${((currentItemIndex + 1) / training.sequence.length) * 100}%` }
+                { width: `${trainingProgressPercent}%` }
               ]} />
             </View>
           </View>
@@ -767,7 +767,7 @@ export default function StartTraining() {
               onPress={stopTraining}
             >
               <Ionicons name="list" size={24} color="#fff" />
-              <Text style={styles.controlButtonText}>Liste des trainings</Text>
+              <Text style={styles.controlButtonText}>Trainings</Text>
             </TouchableOpacity>
           </>
         )}
@@ -883,7 +883,7 @@ const styles = StyleSheet.create({
   firstExerciseName: {
     fontSize: 20,
     fontWeight: '700',
-    color: '#FFD700',
+    color: '#e8ec00ff',
     marginBottom: 5,
     textAlign: 'center',
   },
@@ -910,6 +910,12 @@ const styles = StyleSheet.create({
     fontSize: 22,
     fontWeight: '600',
     color: '#fff',
+    marginBottom: 5,
+  },
+  weightText: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: '#FFD700',
     marginBottom: 5,
   },
   repSubText: {
@@ -945,7 +951,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: 'rgba(255, 255, 255, 0.1)',
-    paddingHorizontal: 12,
+    paddingHorizontal: 2,
     paddingVertical: 6,
     borderRadius: 20,
   },
@@ -1017,10 +1023,10 @@ const styles = StyleSheet.create({
     marginTop: 20,
   },
   finishedText: {
-    fontSize: 40,
+    fontSize: 30,
     fontWeight: 'bold',
     marginVertical: 20,
-    color: '#FFD700',
+    color: 'rgba(16, 185, 129, 0.8)',
     textAlign: 'center',
     textShadowColor: 'rgba(0, 0, 0, 0.5)',
     textShadowOffset: { width: 3, height: 3 },
@@ -1032,25 +1038,29 @@ const styles = StyleSheet.create({
     padding: 20,
     marginTop: 20,
     width: '90%',
+    height: '50%',
   },
   statsGrid: {
     flexDirection: 'row',
-    justifyContent: 'center',
-    gap: 20,
-    marginTop: 15,
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    marginTop: 5,
+    width: '100%',
   },
   statCard: {
+    width: '48%',
+    aspectRatio: 1,
     alignItems: 'center',
-    padding: 15,
-    borderRadius: 15,
+    justifyContent: 'center',
+    borderRadius: 18,
     backgroundColor: 'rgba(255, 255, 255, 0.15)',
-    minWidth: 120,
+    marginBottom: 12,
   },
   statCardValue: {
-    fontSize: 24,
+    fontSize: 18,
     fontWeight: '800',
     color: '#fff',
-    marginTop: 8,
+    marginTop: 4,
   },
   statCardLabel: {
     fontSize: 12,
@@ -1116,7 +1126,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingBottom: 30,
     paddingTop: 10,
-    backgroundColor: 'rgba(0, 0, 0, 0.2)',
+    backgroundColor: 'transparent',
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
@@ -1130,6 +1140,7 @@ const styles = StyleSheet.create({
     borderRadius: 15,
     flex: 1,
     marginRight: 10,
+    height: 60,
   },
   smallStopButton: {
     width: 50,
@@ -1217,6 +1228,47 @@ const styles = StyleSheet.create({
   modalButtonText: {
     color: '#fff',
     fontSize: 16,
+    fontWeight: '600',
+  },
+  // Nouveaux styles pour l'affichage des séries
+  setsPreview: {
+    backgroundColor: 'rgba(255, 255, 255, 0.1)',
+    borderRadius: 12,
+    padding: 12,
+    width: '100%',
+  },
+  setsPreviewTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: 'rgba(255, 255, 255, 0.8)',
+    marginBottom: 8,
+    textAlign: 'center',
+  },
+  setsList: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  setPreviewItem: {
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.1)',
+  },
+  currentSetPreviewItem: {
+    backgroundColor: 'rgba(255, 215, 0, 0.2)',
+    borderColor: '#FFD700',
+  },
+  setPreviewText: {
+    fontSize: 12,
+    fontWeight: '500',
+    color: 'rgba(255, 255, 255, 0.7)',
+  },
+  currentSetPreviewText: {
+    color: '#FFD700',
     fontWeight: '600',
   },
 });
